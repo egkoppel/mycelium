@@ -1,0 +1,17 @@
+[package]
+name = "why_not_a_compiler"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+resolver = "3"
+members = ["ast","codegen_llvm","parser", "resolve", "typeck"]
+
+[dependencies]
+ariadne = "0.6.0"
+chumsky = { version = "0.13.0", features = ["pratt"] }
+parser = { path = "parser" }
+ast = { path = "ast" }
+typeck = { path = "typeck" }
+resolve = { path = "resolve" }
+codegen_llvm = { path = "codegen_llvm" }
