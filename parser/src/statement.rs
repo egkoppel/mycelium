@@ -15,7 +15,7 @@ where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInp
 	let function = keyword("func").padded()
 			.ignore_then(text::ident().spanned())
 			.then(
-				leaf::pattern_with_ty()
+				leaf::pattern(true)
 						.spanned()
 						.padded()
 						.separated_by(just(','))

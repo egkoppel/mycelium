@@ -2,35 +2,38 @@ use chumsky::input::{MapExtra, SliceInput, StrInput};
 use chumsky::prelude::*;
 use ast::literal::{Literal, LiteralContent};
 use ast::Node;
-use ast::pattern::Pattern;
+use ast::pattern::{Pattern, PatternPart};
 use ast::span::Span;
 
-pub fn pattern<'src, I>() -> impl Parser<'src, I, Pattern<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
+pub fn pattern<'src, I>(type_mandatory: bool) -> impl Parser<'src, I, Pattern<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
 where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
 {
-	let ident = text::ident().spanned().map(Node::from_spanned).padded();
-	let ty = just(':').padded().ignore_then(text::ident().spanned());
-	ident.then(ty.or_not())
-			.map(|(ident, ty)| {
-				Pattern {
-					ident,
-					ty,
-				}
-			})
+	let pat = pattern_part(type_mandatory).spanned()
+			.separated_by(just(',').padded())
+			.allow_trailing()
+			.collect::<Box<_>>()
+			.delimited_by(just('[').padded(), just(']').padded())
+			.or(
+				pattern_part(type_mandatory).spanned().map(|part| Box::from([part]))
+			);
+
+	pat.map(|parts| Pattern { parts })
 }
 
-pub fn pattern_with_ty<'src, I>() -> impl Parser<'src, I, Pattern<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
+fn pattern_part<'src, I>(type_mandatory: bool) -> impl Parser<'src, I, PatternPart<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
 where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
 {
 	let ident = text::ident().spanned().map(Node::from_spanned).padded();
 	let ty = just(':').padded().ignore_then(text::ident().spanned());
-	ident.then(ty.map(Some))
-			.map(|(ident, ty)| {
-				Pattern {
-					ident,
-					ty,
-				}
-			})
+	let part = if type_mandatory {
+		ident.then(ty.map(Some)).boxed()
+	} else {
+		ident.then(ty.or_not()).boxed()
+	};
+
+	part.map(|(ident, ty)| {
+	     PatternPart(ident, ty)
+     })
 }
 
 pub fn literal<'src, I>() -> impl Parser<'src, I, Literal<'src>, extra::Err<Rich<'src, char, Span>>> + Clone

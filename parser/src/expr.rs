@@ -14,7 +14,7 @@ pub fn binding<'src, I, E>(expr_parser: E) -> impl Parser<'src, I, Node<Expr<'sr
 			E: Parser<'src, I, Node<Expr<'src>>, extra::Err<Rich<'src, char, Span>>> + Clone
 {
 	keyword("let").padded()
-			.ignore_then(leaf::pattern().spanned()) // pattern
+			.ignore_then(leaf::pattern(false).spanned().padded()) // pattern
 			.then(just("=").padded().ignore_then(expr_parser)) // initializer
 			.map_with(|(pattern, initializer), extra| {
 				Node {

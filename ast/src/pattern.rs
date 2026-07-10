@@ -3,12 +3,14 @@ use crate::span::Spanned;
 
 #[derive(Debug, Clone)]
 pub struct Pattern<'src> {
-	pub ident: Node<&'src str>,
-	pub ty: Option<Spanned<&'src str>>,
+	pub parts: Box<[Spanned<PatternPart<'src>>]>,
 }
+
+#[derive(Debug, Clone)]
+pub struct PatternPart<'src>(pub Node<&'src str>, pub Option<Spanned<&'src str>>);
 
 impl<'src> Pattern<'src> {
 	pub fn def_tys(&self) -> impl Iterator<Item = (Node<&'src str>, Option<Spanned<&'src str>>)> {
-		std::iter::once((self.ident, self.ty))
+		self.parts.iter().map(|part| (part.0, part.1))
 	}
 }
