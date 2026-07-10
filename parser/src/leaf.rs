@@ -1,5 +1,6 @@
 use chumsky::input::{MapExtra, SliceInput, StrInput};
 use chumsky::prelude::*;
+use ast::expr::Expr;
 use ast::literal::{Literal, LiteralContent};
 use ast::Node;
 use ast::pattern::{Pattern, PatternPart};
@@ -36,8 +37,9 @@ where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInp
      })
 }
 
-pub fn literal<'src, I>() -> impl Parser<'src, I, Literal<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
+pub fn literal<'src, I, E>(expr_parser: E) -> impl Parser<'src, I, Literal<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
 where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
+      E: Parser<'src, I, Node<Expr<'src>>, extra::Err<Rich<'src, char, Span>>> + Clone
 {
 	let base10_num = text::int(10)
 			.then(just('.').ignore_then(text::int(10)).to_slice().or_not())
@@ -69,11 +71,19 @@ where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInp
 		just('0').repeated().ignore_then(base10_num),
 	)).labelled("number");
 
+	let aggregate = expr_parser
+			.padded()
+			.separated_by(just(',').padded())
+			.collect::<Box<_>>()
+			.delimited_by(just('['), just(']'))
+			.map(|lit| LiteralContent::Aggregate(lit));
+
 	let literal = choice((
 		num,
 		text::keyword("nullptr").to(LiteralContent::Nullptr),
 		text::keyword("true").to(LiteralContent::Bool(true)),
 		text::keyword("false").to(LiteralContent::Bool(false)),
+		aggregate,
 	)).spanned();
 
 	literal.then(just('\'').ignore_then(text::ident()).spanned().or_not())

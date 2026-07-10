@@ -32,7 +32,7 @@ pub fn expr<'src, I>() -> impl Parser<'src, I, Node<Expr<'src>>, extra::Err<Rich
 where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
 {
 	recursive(|expr| {
-		let literal = leaf::literal()
+		let literal = leaf::literal(expr.clone())
 				.map_with(|lit, extra| Node {
 					inner: Expr::Literal(lit),
 					span: extra.span(),
