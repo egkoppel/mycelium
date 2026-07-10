@@ -58,6 +58,31 @@ fn driver() {
                         Label::new(found_span)
                                 .with_message(format!("has type {found_ty}"))
                     )
+                },
+                ErrorTy::AssignNotPattern { expected_pattern, not_pattern } => {
+                    report.with_label(
+                        Label::new(expected_pattern)
+                                .with_message("this is a pattern binding")
+                    ).with_label(
+                        Label::new(not_pattern)
+                                .with_message("this expression does not evaluate to an aggregate")
+                    )
+                },
+                ErrorTy::AssignPatternWrongCount { expected_pattern, expected_count, bad_pattern, bad_count } => {
+                    report.with_label(
+                        Label::new(expected_pattern)
+                                .with_message(format!("this pattern has {expected_count} elements"))
+                    ).with_label(
+                        Label::new(bad_pattern)
+                                .with_message(format!("this expression has {bad_count} elements"))
+                    )
+                },
+                ErrorTy::FailedInference => {
+                    report.with_label(
+                        Label::new(error.span)
+                                .with_message(error.ty.to_string())
+                                .with_color(Color::Red)
+                    )
                 }
             };
 

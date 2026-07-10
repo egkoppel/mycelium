@@ -40,25 +40,27 @@ impl<T> Node<T> {
 	}
 }
 
-pub fn recursive_on_expr<'src, 'node, F: FnMut(&'node Node<Expr<'src>>) -> ControlFlow<()>>(expr: &'node Node<Expr<'src>>, mut f: F) {
-	fn inner<'src, 'node, F: FnMut(&'node Node<Expr<'src>>) -> ControlFlow<()>>(expr: &'node Node<Expr<'src>>, f: &mut F) {
-		match f(expr) {
-			ControlFlow::Break(_) => return,
-			ControlFlow::Continue(_) => {
-				match &expr.inner {
-					Expr::BinOp { lhs, rhs, .. } => {
-						inner(lhs, f);
-						inner(rhs, f);
-					}
-					Expr::UnaryOp { atom, .. } => {
-						inner(atom, f);
-					}
-					Expr::Binding { expr, .. } => {
-						inner(expr, f);
-					}
-					_ => {},
+pub fn recursive_on_expr<'src, 'node, F: FnMut(&'node Node<Expr<'src>>)>(expr: &'node Node<Expr<'src>>, mut f: F) {
+	fn inner<'src, 'node, F: FnMut(&'node Node<Expr<'src>>)>(expr: &'node Node<Expr<'src>>, f: &mut F) {
+		f(expr);
+
+		match &expr.inner {
+			Expr::BinOp { lhs, rhs, .. } => {
+				inner(lhs, f);
+				inner(rhs, f);
+			}
+			Expr::UnaryOp { atom, .. } => {
+				inner(atom, f);
+			}
+			Expr::Binding { expr, .. } => {
+				inner(expr, f);
+			}
+			Expr::Literal(literal::Literal { content: Spanned { inner: literal::LiteralContent::Aggregate(exprs), .. }, .. }) => {
+				for expr in exprs {
+					inner(expr, f);
 				}
 			}
+			_ => {},
 		}
 	}
 

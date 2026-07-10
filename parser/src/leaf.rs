@@ -14,11 +14,13 @@ where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInp
 			.allow_trailing()
 			.collect::<Box<_>>()
 			.delimited_by(just('[').padded(), just(']').padded())
+			.map(|pat_part| (pat_part, true))
 			.or(
 				pattern_part(type_mandatory).spanned().map(|part| Box::from([part]))
+						.map(|pat_part| (pat_part, false))
 			);
 
-	pat.map(|parts| Pattern { parts })
+	pat.map(|(parts, is_aggregate)| Pattern { parts, is_aggregate })
 }
 
 fn pattern_part<'src, I>(type_mandatory: bool) -> impl Parser<'src, I, PatternPart<'src>, extra::Err<Rich<'src, char, Span>>> + Clone

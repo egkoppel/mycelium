@@ -3,9 +3,10 @@ use std::path::Path;
 use inkwell::basic_block::BasicBlock;
 use inkwell::context::Context;
 use inkwell::{AddressSpace, OptimizationLevel};
+use inkwell::builder::Builder;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine};
-use inkwell::types::BasicType;
+use inkwell::types::{BasicType, BasicTypeEnum};
 use ast::expr::Expr;
 use resolve::{DefId, DefTable};
 use typeck::{IntTy, TypeTable};
@@ -99,10 +100,8 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 					Some(ptr.as_basic_value_enum())
 				}
 				LiteralContent::Aggregate(exprs) => {
-					let expr_initializers_ty = exprs.iter()
-							.map(|expr| to_ty(type_table.get_node_ty(expr.id).unwrap_or_else(|| panic!("typeck didn't resolve ty for {:?}", expr.id)), context))
-							.collect::<Box<_>>();
-					let tuple_ty = context.struct_type(&expr_initializers_ty, false);
+					let tuple_ty = type_table.get_node_ty(expr.id).unwrap_or_else(|| panic!("typeck didn't resolve ty for {:?}", expr.id));
+					let tuple_ty = to_ty(tuple_ty, context);
 					let tuple_ptr = builder.build_alloca(tuple_ty, "").unwrap();
 
 					for (idx, initializer) in exprs.into_iter().enumerate() {
@@ -118,7 +117,13 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 						}
 					}
 
-					Some(tuple_ptr.as_basic_value_enum())
+					let val = builder.build_load(
+						tuple_ty,
+						tuple_ptr,
+						"",
+					).unwrap();
+
+					Some(val.as_basic_value_enum())
 				}
 			}
 		}
@@ -129,6 +134,7 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 			Some(builder.build_load(ty, alloca, *ident).unwrap())
 		},
 		Expr::Binding { expr: init_expr, pattern } => {
+			let pattern_ty = to_ty(type_table.get_node_ty(expr.id).expect("typeck didn't resolve ty"), context);
 			// ignore variables of unit type
 			if let Some(initializer) = codegen_expr(init_expr, context, bb, type_table, defs, alloca_map) {
 				for (idx, (part, _)) in pattern.def_tys().enumerate() {
@@ -138,7 +144,7 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 					let alloca = builder.build_alloca(ty, part.inner).unwrap();
 					alloca_map.insert(def_id, alloca);
 
-					let initializer = codegen_pattern_getter(initializer, idx);
+					let initializer = codegen_pattern_getter(initializer, idx, &builder);
 					builder.build_store(
 						alloca,
 						initializer,
@@ -151,17 +157,39 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 	}
 }
 
-fn codegen_pattern_getter<'ctx>(pattern_val: impl BasicValue<'ctx>, pattern_idx: usize) -> BasicValueEnum<'ctx> {
-	assert_eq!(pattern_idx, 0, "todo: multiple bindings in pattern");
-	pattern_val.as_basic_value_enum()
+fn codegen_pattern_getter<'ctx>(pattern_val: impl BasicValue<'ctx>, pattern_idx: usize, builder: &Builder<'ctx>) -> BasicValueEnum<'ctx> {
+	let pattern_val = pattern_val.as_basic_value_enum();
+	let pattern_ty = pattern_val.get_type();
+	if pattern_ty.is_struct_type() {
+		let temp = builder.build_alloca(pattern_ty, "gep_tmp").unwrap();
+		builder.build_store(temp, pattern_val).unwrap();
+		let gep = builder.build_struct_gep(
+			pattern_ty,
+			temp,
+			pattern_idx as u32,
+			""
+		).unwrap();
+		builder.build_load(
+			pattern_ty.as_basic_type_enum().into_struct_type().get_field_type_at_index(pattern_idx as u32).unwrap(),
+			gep,
+			"",
+		).unwrap().as_basic_value_enum()
+	} else {
+		assert_eq!(pattern_idx, 0, "literal to pattern binding can only have one element");
+		pattern_val
+	}
 }
 
-fn to_ty<'ctx>(ty: &typeck::Ty, ctx: &'ctx Context) -> inkwell::types::BasicTypeEnum<'ctx> {
+fn to_ty<'ctx>(ty: &typeck::Ty, ctx: &'ctx Context) -> BasicTypeEnum<'ctx> {
 	match ty {
 		typeck::Ty::Int(IntTy::I32 | IntTy::U32) => ctx.i32_type().as_basic_type_enum(),
 		typeck::Ty::Int(IntTy::I64 | IntTy::U64) => ctx.i64_type().as_basic_type_enum(),
 		typeck::Ty::Bool => ctx.bool_type().as_basic_type_enum(),
-		_ => unimplemented!(),
+		typeck::Ty::Aggregate(parts) => {
+			let parts = parts.iter().map(|ty| to_ty(ty, ctx)).collect::<Box<_>>();
+			ctx.struct_type(&parts, false).as_basic_type_enum()
+		}
+		_ => unimplemented!("{ty}"),
 	}
 }
 

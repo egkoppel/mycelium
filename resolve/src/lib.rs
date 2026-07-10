@@ -27,7 +27,7 @@ pub fn resolve<'src>(ast: &[ast::Node<Statement<'src>>]) -> (DefTable<'src>, Vec
 	(table, errors)
 }
 
-fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, errors: &mut Vec<Error>) -> ControlFlow<()> {
+fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, errors: &mut Vec<Error>) {
 	match &expr.inner {
 		Expr::Ident(ident) => {
 			if let Some(&def_id) = table.ident_to_defid.get(ident) {
@@ -37,7 +37,6 @@ fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, 
 					span: expr.span,
 				});
 			}
-			ControlFlow::Break(())
 		},
 		Expr::Binding { pattern, .. } => {
 			for (ident, _) in pattern.def_tys() {
@@ -49,9 +48,8 @@ fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, 
 					table.bindings.insert(defid, ident.id);
 				}
 			}
-			ControlFlow::Continue(())
 		},
-		_ => ControlFlow::Continue(()),
+		_ => {},
 	}
 }
 

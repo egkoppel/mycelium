@@ -1,9 +1,10 @@
+use chumsky::span::Span as _;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use ast::expr::Expr;
 use ast::literal::{Literal, LiteralContent};
-use ast::{Node, NodeId};
+use ast::{recursive_on_expr, Node, NodeId};
 use ast::op::{Binop, UnaryOp};
 use ast::pattern::Pattern;
 use ast::span::{Span, Spanned};
@@ -31,6 +32,7 @@ pub fn typeck(ast: &[ast::Node<Statement>], defs: &DefTable) -> (TypeTable, Vec<
 	        let defaulted = match fully_solved {
 		        Ty::Int(IntTy::Var(_)) => Ty::Int(IntTy::I32),
 		        Ty::Float(FloatTy::Var(_)) => Ty::Float(FloatTy::F64),
+		        Ty::Aggregate(parts) => Ty::Aggregate(parts.iter().map(|ty| table.get(ty).clone()).collect()),
 		        other => other.clone(),
 	        };
             (*node_id, defaulted)
@@ -38,6 +40,22 @@ pub fn typeck(ast: &[ast::Node<Statement>], defs: &DefTable) -> (TypeTable, Vec<
         .collect();
 
 	table.node_map = finalized_types;
+
+	for statement in ast {
+		match &statement.inner {
+			Statement::FnDef { block, .. } => {
+				for expr in &block.inner {
+					recursive_on_expr(expr, |expr| {
+						if table.get_node_ty(expr.id).is_none() {
+							errors.push(Error::new(ErrorTy::FailedInference, expr.span));
+						} else if matches!(table.get_node_ty(expr.id), Some(Ty::Var(_) | Ty::Int(IntTy::Var(_)) | Ty::Float(FloatTy::Var(_)))) {
+							errors.push(Error::new(ErrorTy::FailedInference, expr.span));
+						}
+					});
+				}
+			}
+		}
+	}
 
 	(table, errors)
 }
@@ -132,22 +150,73 @@ fn unify(lhs: (&Ty, Span), rhs: (&Ty, Span), table: &mut TypeTable) -> Result<()
 
 fn unify_pattern(pattern: &Spanned<Pattern>, with: &Node<Expr>, table: &mut TypeTable, errors: &mut Vec<Error>) -> Ty {
 	let mut parts = pattern.def_tys();
+	let with_ty = table.get_node_ty(with.id).unwrap().clone();
 
-	let mut overall_ty = Ty::Unit;
+	if !pattern.is_aggregate {
+		// just a single value binding
+		assert_eq!(parts.len(), 1, "ICE: non-aggregate pattern should only have one part");
+		let (part, part_ty) = parts.next().unwrap();
 
-	if let Some((part, part_ty)) = parts.next() {
 		let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
 		table.node_map.insert(part.id, part_ty.clone());
-		let with_ty = table.get_node_ty(with.id).unwrap().clone();
+
 		if let Err(error) = unify((&part_ty, part.span), (&with_ty, with.span), table) {
 			errors.push(Error::new(error, pattern.span));
 		}
-		overall_ty = part_ty;
+
+		part_ty
+	} else {
+		if parts.len() == 1 && !matches!(&with_ty, Ty::Aggregate(_)) {
+			let (part, part_ty) = parts.next().unwrap();
+			let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
+			table.node_map.insert(part.id, part_ty.clone());
+
+			if let Err(error) = unify((&part_ty, part.span), (&with_ty, with.span), table) {
+				errors.push(Error::new(error, pattern.span));
+			}
+
+			part_ty
+		} else {
+			match with_ty {
+				Ty::Aggregate(with_ty) => {
+					if parts.len() != with_ty.len() {
+						let error = ErrorTy::AssignPatternWrongCount {
+							expected_pattern: pattern.span,
+							bad_pattern: with.span,
+							expected_count: parts.len(),
+							bad_count: with_ty.len(),
+						};
+						errors.push(Error::new(error, pattern.span.union(with.span)));
+					}
+
+					for ((part, part_ty), with_ty) in parts.zip(with_ty.iter()) {
+						let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
+						table.node_map.insert(part.id, part_ty.clone());
+
+						// fixme: better span for RHS
+						if let Err(error) = unify((&part_ty, part.span), (&with_ty, with.span), table) {
+							errors.push(Error::new(error, pattern.span));
+						}
+					}
+
+					Ty::Aggregate(with_ty)
+				},
+				_ => {
+					for (part, part_ty) in parts {
+						let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
+						table.node_map.insert(part.id, part_ty.clone());
+					}
+
+					let error = ErrorTy::AssignNotPattern {
+						expected_pattern: pattern.span,
+						not_pattern: with.span,
+					};
+					errors.push(Error::new(error, pattern.span.union(with.span)));
+					Ty::unit()
+				}
+			}
+		}
 	}
-
-	if parts.next().is_some() { todo!("multiple bindings in pattern") }
-
-	overall_ty
 }
 
 fn get_primitive_ty(ty: &str) -> Option<Ty> {
@@ -188,7 +257,7 @@ impl TypeTable {
 				} else {
 					ty
 				}
-			}
+			},
 			concrete => concrete,
 		}
 	}
@@ -208,6 +277,9 @@ impl fmt::Display for ErrorTy {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			ErrorTy::Mismatched { expected_ty, found_ty , ..} => write!(f, "Found type {found_ty}, expected {expected_ty}"),
+			ErrorTy::AssignNotPattern { .. } => write!(f, "Cannot bind non-aggregate to pattern"),
+			ErrorTy::AssignPatternWrongCount { expected_count, bad_count, .. } => write!(f, "Found aggregate with {bad_count} elements, expected {expected_count}"),
+			ErrorTy::FailedInference => write!(f, "Unable to infer type of expression"),
 		}
 	}
 }
@@ -227,20 +299,23 @@ pub enum Ty {
 	Float(FloatTy),
 	Bool,
 	Var(TyId),
-	Unit,
 	Bottom,
 	Aggregate(Box<[Ty]>),
+}
+
+impl Ty {
+	fn unit() -> Self { Self::Aggregate(Box::from([])) }
 }
 
 impl fmt::Display for Ty {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Unit => write!(f, "{{void}}"),
 			Self::Bottom => write!(f, "{{never}}"),
 			Self::Int(int) => write!(f, "{int}"),
 			Self::Float(float) => write!(f, "{float}"),
 			Self::Bool => write!(f, "bool"),
 			Self::Aggregate(parts) => {
+				if parts.len() == 0 { return write!(f, "{{void}}"); }
 				write!(f, "[")?;
 				for part in parts {
 					write!(f, "{part}, ")?;
@@ -308,6 +383,17 @@ pub enum ErrorTy {
 		expected_span: Span,
 		found_span: Span,
 	},
+	AssignNotPattern {
+		expected_pattern: Span,
+		not_pattern: Span,
+	},
+	AssignPatternWrongCount {
+		expected_pattern: Span,
+		bad_pattern: Span,
+		expected_count: usize,
+		bad_count: usize,
+	},
+	FailedInference,
 }
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
