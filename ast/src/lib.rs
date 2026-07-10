@@ -9,6 +9,8 @@ pub mod intrinsic;
 pub mod op;
 pub mod expr;
 pub mod keyword;
+pub mod statement;
+pub mod pattern;
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
 pub struct NodeId(u64);
@@ -21,7 +23,7 @@ impl NodeId {
 	}
 }
 
-#[derive(Debug, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct Node<T> {
 	pub inner: T,
 	pub span: span::Span,

@@ -1,4 +1,4 @@
-use crate::{literal, op, Node};
+use crate::{literal, op, pattern, Node};
 use crate::span::Spanned;
 
 #[derive(Debug, Clone)]
@@ -15,8 +15,7 @@ pub enum Expr<'src> {
 	Literal(literal::Literal<'src>),
 	Ident(&'src str),
 	Binding {
-		name: Spanned<&'src str>,
-		ty: Option<Spanned<&'src str>>,
+		pattern: Spanned<pattern::Pattern<'src>>,
 		expr: Box<Node<Expr<'src>>>,
 	},
 }

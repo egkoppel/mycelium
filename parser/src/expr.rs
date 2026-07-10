@@ -1,6 +1,7 @@
 use chumsky::input::{SliceInput, StrInput};
 use chumsky::pratt::{infix, left, none, prefix, right};
 use chumsky::prelude::*;
+use chumsky::text::keyword;
 use ast::expr::Expr;
 use ast::op::{Binop, UnaryOp};
 use ast::span::{Span, Spanned};
@@ -12,15 +13,13 @@ pub fn binding<'src, I, E>(expr_parser: E) -> impl Parser<'src, I, Node<Expr<'sr
 			I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
 			E: Parser<'src, I, Node<Expr<'src>>, extra::Err<Rich<'src, char, Span>>> + Clone
 {
-	just("let").padded()
-			.ignore_then(text::ident().spanned()) // ident
-			.then(just(":").padded().ignore_then(text::ident().spanned()).or_not()) // ty
+	keyword("let").padded()
+			.ignore_then(leaf::pattern().spanned()) // pattern
 			.then(just("=").padded().ignore_then(expr_parser)) // initializer
-			.map_with(|((ident, ty), initializer), extra| {
+			.map_with(|(pattern, initializer), extra| {
 				Node {
 					inner: Expr::Binding {
-						name: ident,
-						ty,
+						pattern,
 						expr: Box::new(initializer)
 					},
 					span: extra.span(),

@@ -9,29 +9,29 @@ use inkwell::types::BasicType;
 use ast::expr::Expr;
 use resolve::{DefId, DefTable};
 use typeck::{IntTy, TypeTable};
-use inkwell::values::{BasicValue, InstructionOpcode, PointerValue};
+use inkwell::values::{BasicValue, BasicValueEnum, InstructionOpcode, PointerValue};
 use ast::literal::LiteralContent;
 use ast::op;
+use ast::statement::Statement;
 
-pub fn codegen(ast: &[ast::Node<Expr>], type_table: &TypeTable, defs: &DefTable, output: &Path) {
-	let mut alloca_map = HashMap::new();
-
+pub fn codegen(ast: &[ast::Node<Statement>], type_table: &TypeTable, defs: &DefTable, output: &Path) {
 	let context = Context::create();
-
 	let module = context.create_module("main");
 
-	let start_fn_ty = context.void_type().fn_type(&[], false);
-	let function = module.add_function("_start", start_fn_ty, None);
-	let entry_bb = context.append_basic_block(function, "entry");
+	for statement in ast {
+		match &statement.inner {
+			Statement::FnDef { ident, block, .. } => {
+				let fn_ty = context.void_type().fn_type(&[], false);
+				let function = module.add_function(ident.inner, fn_ty, None);
+				let entry_bb = context.append_basic_block(function, "entry");
 
-	for expr in ast {
-		codegen_expr(expr, &context, entry_bb, type_table, defs, &mut alloca_map);
-	}
+				codegen_block(&block.inner, entry_bb, &context, type_table, defs);
 
-	{
-		let builder = context.create_builder();
-		builder.position_at_end(entry_bb);
-		builder.build_return(None).unwrap();
+				let builder = context.create_builder();
+				builder.position_at_end(entry_bb);
+				builder.build_return(None).unwrap();
+			}
+		}
 	}
 
 	Target::initialize_all(&InitializationConfig::default());
@@ -55,7 +55,15 @@ pub fn codegen(ast: &[ast::Node<Expr>], type_table: &TypeTable, defs: &DefTable,
 	              .expect("failed to generate asm");
 }
 
-fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicBlock, type_table: &TypeTable, defs: &DefTable, alloca_map: &mut HashMap<DefId, PointerValue<'ctx>>) -> Option<inkwell::values::BasicValueEnum<'ctx>> {
+fn codegen_block(block: &[ast::Node<Expr>], entry_bb: BasicBlock, context: &Context, type_table: &TypeTable, defs: &DefTable) {
+	let mut alloca_map = HashMap::new();
+
+	for expr in block {
+		codegen_expr(expr, context, entry_bb, type_table, defs, &mut alloca_map);
+	}
+}
+
+fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicBlock, type_table: &TypeTable, defs: &DefTable, alloca_map: &mut HashMap<DefId, PointerValue<'ctx>>) -> Option<inkwell::values::BasicValueEnum<'ctx>> /* None is used to represent Unit and Bottom ty */ {
 	let builder = context.create_builder();
 	builder.position_at_end(bb);
 
@@ -80,7 +88,7 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 				LiteralContent::Bool(val) => Some(context.bool_type().const_int(*val as u64, false).as_basic_value_enum()),
 				LiteralContent::Nullptr => Some(context.ptr_type(AddressSpace::default()).const_null().as_basic_value_enum()),
 				LiteralContent::Int(val) => {
-					let ty = to_ty(type_table.get_node_ty(expr.id).expect("typeck didn't resolve ty"), context);
+					let ty = to_ty(type_table.get_node_ty(expr.id).unwrap_or_else(|| panic!("typeck didn't resolve ty for {:?}", expr.id)), context);
 					let val = ty.into_int_type().const_int_arbitrary_precision(&[*val as u64, (*val >> 64) as u64]);
 					Some(val.as_basic_value_enum())
 				}
@@ -94,26 +102,36 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 		}
 		Expr::Ident(ident) => {
 			let ty = to_ty(type_table.get_node_ty(expr.id).expect("typeck didn't resolve ty"), context);
-			let def_id = defs.get_defid(expr.id).expect("resolve didn't resolve ident");
+			let def_id = defs.get_defid_for(expr.id).expect("resolve didn't resolve ident");
 			let alloca = *alloca_map.get(&def_id).expect("alloca doesn't exist for this DefId");
 			Some(builder.build_load(ty, alloca, *ident).unwrap())
 		},
-		Expr::Binding { name, expr: init_expr, .. } => {
+		Expr::Binding { expr: init_expr, pattern } => {
 			// ignore variables of unit type
 			if let Some(initializer) = codegen_expr(init_expr, context, bb, type_table, defs, alloca_map) {
-				let def_id = defs.get_defid(expr.id).expect("resolve didn't resolve binding");
-				let ty = to_ty(type_table.get_node_ty(init_expr.id).expect("typeck didn't resolve ty"), context);
-				let alloca = builder.build_alloca(ty, name.inner).unwrap();
-				alloca_map.insert(def_id, alloca);
-				builder.build_store(
-					alloca,
-					initializer,
-				).unwrap();
+				for (idx, (part, _)) in pattern.def_tys().enumerate() {
+					let ty = to_ty(type_table.get_node_ty(part.id).expect("typeck didn't resolve ty"), context);
+					let def_id = defs.get_defid_for_source(part.id).expect("resolve didn't give binding a DefId");
+
+					let alloca = builder.build_alloca(ty, part.inner).unwrap();
+					alloca_map.insert(def_id, alloca);
+
+					let initializer = codegen_pattern_getter(initializer, idx);
+					builder.build_store(
+						alloca,
+						initializer,
+					).unwrap();
+				}
 			}
 
 			None
 		}
 	}
+}
+
+fn codegen_pattern_getter<'ctx>(pattern_val: impl BasicValue<'ctx>, pattern_idx: usize) -> BasicValueEnum<'ctx> {
+	assert_eq!(pattern_idx, 0, "todo: multiple bindings in pattern");
+	pattern_val.as_basic_value_enum()
 }
 
 fn to_ty(ty: typeck::Ty, ctx: &Context) -> inkwell::types::BasicTypeEnum<'_> {

@@ -1,7 +1,37 @@
 use chumsky::input::{MapExtra, SliceInput, StrInput};
 use chumsky::prelude::*;
 use ast::literal::{Literal, LiteralContent};
+use ast::Node;
+use ast::pattern::Pattern;
 use ast::span::Span;
+
+pub fn pattern<'src, I>() -> impl Parser<'src, I, Pattern<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
+where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
+{
+	let ident = text::ident().spanned().map(Node::from_spanned).padded();
+	let ty = just(':').padded().ignore_then(text::ident().spanned());
+	ident.then(ty.or_not())
+			.map(|(ident, ty)| {
+				Pattern {
+					ident,
+					ty,
+				}
+			})
+}
+
+pub fn pattern_with_ty<'src, I>() -> impl Parser<'src, I, Pattern<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
+where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
+{
+	let ident = text::ident().spanned().map(Node::from_spanned).padded();
+	let ty = just(':').padded().ignore_then(text::ident().spanned());
+	ident.then(ty.map(Some))
+			.map(|(ident, ty)| {
+				Pattern {
+					ident,
+					ty,
+				}
+			})
+}
 
 pub fn literal<'src, I>() -> impl Parser<'src, I, Literal<'src>, extra::Err<Rich<'src, char, Span>>> + Clone
 where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInput<'src>,
@@ -42,7 +72,7 @@ where I: SliceInput<'src, Span = Span, Token = char, Slice = &'src str> + StrInp
 		text::keyword("true").to(LiteralContent::Bool(true)),
 		text::keyword("false").to(LiteralContent::Bool(false)),
 	)).spanned();
-	
+
 	literal.then(just('\'').ignore_then(text::ident()).spanned().or_not())
 			.map(|(lit, suffix)| {
 				Literal {

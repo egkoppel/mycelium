@@ -3,17 +3,25 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use ast::expr::Expr;
 use ast::literal::{Literal, LiteralContent};
-use ast::NodeId;
+use ast::{Node, NodeId};
 use ast::op::{Binop, UnaryOp};
+use ast::pattern::Pattern;
 use ast::span::{Span, Spanned};
+use ast::statement::Statement;
 use resolve::DefTable;
 
-pub fn typeck(ast: &[ast::Node<Expr>], defs: &DefTable) -> (TypeTable, Vec<Error>) {
+pub fn typeck(ast: &[ast::Node<Statement>], defs: &DefTable) -> (TypeTable, Vec<Error>) {
 	let mut table = TypeTable::new();
 	let mut errors = vec![];
 
-	for expr in ast {
-		infer_expr(expr, defs, &mut table, &mut errors);
+	for statement in ast {
+		match &statement.inner {
+			Statement::FnDef { block, .. } => {
+				for expr in &block.inner {
+					infer_expr(expr, defs, &mut table, &mut errors);
+				}
+			}
+		}
 	}
 
 	let finalized_types: HashMap<NodeId, Ty> = table.node_map
@@ -72,10 +80,17 @@ pub fn infer_expr(expr: &ast::Node<Expr>, defs: &DefTable, table: &mut TypeTable
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Bool(_), .. }, .. }) => Ty::Bool,
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Int(_), .. }, .. }) => Ty::Int(IntTy::Var(TyId::new())),
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Float(_), .. }, .. }) => Ty::Float(FloatTy::Var(TyId::new())),
-		Expr::Binding { expr, ..} => infer_expr(expr, defs, table, errors),
+		Expr::Binding { pattern, expr: initializer_expr} => {
+			let _ = infer_expr(initializer_expr, defs, table, errors);
+			// don't unify the whole expression since `unify_pattern` will report more granular type errors
+
+			let overall_pat_ty = unify_pattern(pattern, initializer_expr, table, errors);
+
+			overall_pat_ty
+		},
 		Expr::Ident(ident) => {
 			let source_node = defs.get_source_node(expr.id).unwrap_or_else(|| panic!("`{ident}` should be resolved by resolve"));
-			let source_ty = table.node_map.get(&source_node).expect("resolve pointed to invalid NodeId");
+			let source_ty = table.node_map.get(&source_node).unwrap_or_else(|| panic!("resolve pointed to invalid {source_node:?} for `{ident}` at {:?}", expr.span));
 			*source_ty
 		}
 		e => todo!("{e:?}"),
@@ -111,12 +126,36 @@ fn unify(lhs: (Ty, Span), rhs: (Ty, Span), table: &mut TypeTable) -> Result<(), 
 	}
 }
 
+fn unify_pattern(pattern: &Spanned<Pattern>, with: &Node<Expr>, table: &mut TypeTable, errors: &mut Vec<Error>) -> Ty {
+	let mut parts = pattern.def_tys();
+
+	let mut overall_ty = Ty::Unit;
+
+	if let Some((part, part_ty)) = parts.next() {
+		let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
+		table.node_map.insert(part.id, part_ty);
+		let with_ty = table.get_node_ty(with.id).unwrap();
+		if let Err(error) = unify((part_ty, part.span), (with_ty, with.span), table) {
+			errors.push(Error::new(error, pattern.span));
+		}
+		overall_ty = part_ty;
+	}
+
+	if parts.next().is_some() { todo!("multiple bindings in pattern") }
+
+	overall_ty
+}
+
 fn get_primitive_ty(ty: &str) -> Option<Ty> {
 	Some(match ty {
 		"u32" => Ty::Int(IntTy::U32),
 		"u64" => Ty::Int(IntTy::U64),
 		"i32" => Ty::Int(IntTy::I32),
 		"i64" => Ty::Int(IntTy::I64),
+		"f16" => Ty::Float(FloatTy::F16),
+		"f32" => Ty::Float(FloatTy::F32),
+		"f64" => Ty::Float(FloatTy::F64),
+		"f128" => Ty::Float(FloatTy::F128),
 		_ => return None,
 	})
 }
@@ -184,11 +223,15 @@ pub enum Ty {
 	Float(FloatTy),
 	Bool,
 	Var(TyId),
+	Unit,
+	Bottom,
 }
 
 impl fmt::Display for Ty {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
+			Self::Unit => write!(f, "{{void}}"),
+			Self::Bottom => write!(f, "{{never}}"),
 			Self::Int(int) => write!(f, "{int}"),
 			Self::Float(float) => write!(f, "{float}"),
 			Self::Bool => write!(f, "bool"),

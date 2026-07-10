@@ -18,7 +18,7 @@ fn driver() {
         file: 0,
     });
 
-    let (ast, parse_errors) = parser::block().parse(spanned_src).into_output_errors();
+    let (ast, parse_errors) = parser::file().parse(spanned_src).into_output_errors();
 
     if let Some(ast) = ast {
         println!("{ast:#?}");

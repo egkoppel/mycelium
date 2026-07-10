@@ -4,13 +4,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ast::expr::Expr;
 use ast::NodeId;
 use ast::span::Span;
+use ast::statement::Statement;
 
-pub fn resolve<'src>(ast: &[ast::Node<Expr<'src>>]) -> (DefTable<'src>, Vec<Error>) {
+pub fn resolve<'src>(ast: &[ast::Node<Statement<'src>>]) -> (DefTable<'src>, Vec<Error>) {
 	let mut table = DefTable::new();
 	let mut errors = vec![];
 
-	for expr in ast {
-		ast::recursive_on_expr(expr, |expr| resolve_expr(expr, &mut table, &mut errors));
+	for statement in ast {
+		match &statement.inner {
+			Statement::FnDef { ident, block, .. } => {
+				let defid = DefId::new();
+				table.ident_to_defid.insert(ident.inner, defid);
+				table.bindings.insert(defid, statement.id);
+
+				for expr in &block.inner {
+					ast::recursive_on_expr(expr, |expr| resolve_expr(expr, &mut table, &mut errors));
+				}
+			}
+		}
 	}
 
 	(table, errors)
@@ -19,8 +30,8 @@ pub fn resolve<'src>(ast: &[ast::Node<Expr<'src>>]) -> (DefTable<'src>, Vec<Erro
 fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, errors: &mut Vec<Error>) -> ControlFlow<()> {
 	match &expr.inner {
 		Expr::Ident(ident) => {
-			if let Some(&def_id) = table.defs.get(ident) {
-				table.map.insert(expr.id, def_id);
+			if let Some(&def_id) = table.ident_to_defid.get(ident) {
+				table.ident_ref_map.insert(expr.id, def_id);
 			} else {
 				errors.push(Error {
 					span: expr.span,
@@ -28,14 +39,15 @@ fn resolve_expr<'src>(expr: &ast::Node<Expr<'src>>, table: &mut DefTable<'src>, 
 			}
 			ControlFlow::Break(())
 		},
-		Expr::Binding { name, .. } => {
-			if table.defs.contains_key(name.inner) {
-				todo!()
-			} else {
-				let defid = DefId::new();
-				table.defs.insert(name.inner, defid);
-				table.map.insert(expr.id, defid);
-				table.bindings.insert(defid, expr.id);
+		Expr::Binding { pattern, .. } => {
+			for (ident, _) in pattern.def_tys() {
+				if table.ident_to_defid.contains_key(ident.inner) {
+					todo!()
+				} else {
+					let defid = DefId::new();
+					table.ident_to_defid.insert(ident.inner, defid);
+					table.bindings.insert(defid, ident.id);
+				}
 			}
 			ControlFlow::Continue(())
 		},
@@ -50,27 +62,32 @@ pub struct Error {
 
 #[derive(Debug)]
 pub struct DefTable<'src> {
-	defs: HashMap<&'src str, DefId>,
-	map: HashMap<NodeId, DefId>,
+	ident_to_defid: HashMap<&'src str, DefId>,
+	ident_ref_map: HashMap<NodeId, DefId>,
 	bindings: HashMap<DefId, NodeId>,
 }
 
 impl DefTable<'_> {
 	fn new() -> Self {
 		Self {
-			defs: HashMap::new(),
-			map: HashMap::new(),
+			ident_to_defid: HashMap::new(),
+			ident_ref_map: HashMap::new(),
 			bindings: HashMap::new(),
 		}
 	}
 
 	pub fn get_source_node(&self, node: NodeId) -> Option<NodeId> {
-		let binding = self.map.get(&node)?;
-		self.bindings.get(binding).map(|node| *node)
+		let binding = self.get_defid_for(node)?;
+		self.bindings.get(&binding).map(|node| *node)
 	}
 
-	pub fn get_defid(&self, node: NodeId) -> Option<DefId> {
-		self.map.get(&node).map(|defid| *defid)
+	pub fn get_defid_for(&self, node: NodeId) -> Option<DefId> {
+		self.ident_ref_map.get(&node).map(|defid| *defid)
+	}
+
+	pub fn get_defid_for_source(&self, node: NodeId) -> Option<DefId> {
+		self.bindings.iter().find(|(def_id, node_id)| **node_id == node)
+				.map(|(def_id, _)| *def_id)
 	}
 }
 
