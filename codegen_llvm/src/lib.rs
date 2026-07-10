@@ -98,6 +98,28 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 					let ptr = global.as_pointer_value();
 					Some(ptr.as_basic_value_enum())
 				}
+				LiteralContent::Aggregate(exprs) => {
+					let expr_initializers_ty = exprs.iter()
+							.map(|expr| to_ty(type_table.get_node_ty(expr.id).unwrap_or_else(|| panic!("typeck didn't resolve ty for {:?}", expr.id)), context))
+							.collect::<Box<_>>();
+					let tuple_ty = context.struct_type(&expr_initializers_ty, false);
+					let tuple_ptr = builder.build_alloca(tuple_ty, "").unwrap();
+
+					for ((idx, initializer), ty) in exprs.into_iter().enumerate().zip(expr_initializers_ty) {
+						if let Some(initializer) = codegen_expr(initializer, context, bb, type_table, defs, alloca_map) {
+							let gep = builder.build_struct_gep(
+								ty,
+								tuple_ptr,
+								idx as u32,
+								"",
+							).unwrap();
+
+							builder.build_store(gep, initializer).unwrap();
+						}
+					}
+
+					Some(tuple_ptr.as_basic_value_enum())
+				}
 			}
 		}
 		Expr::Ident(ident) => {
