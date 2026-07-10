@@ -72,6 +72,11 @@ fn driver() {
         let _ = Report::build(ReportKind::Error, error.span())
                 .with_code("1")
                 .with_message(error.to_string())
+                .with_label(
+                    Label::new(error.span())
+                            .with_message(error.to_string())
+                            .with_color(Color::Red),
+                )
                 .finish()
                 .eprint(sources([(0, &src)]));
     }
