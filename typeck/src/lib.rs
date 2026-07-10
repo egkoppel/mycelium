@@ -27,11 +27,11 @@ pub fn typeck(ast: &[ast::Node<Statement>], defs: &DefTable) -> (TypeTable, Vec<
 	let finalized_types: HashMap<NodeId, Ty> = table.node_map
         .iter()
         .map(|(node_id, ty)| {
-            let fully_solved = table.get(*ty);
+            let fully_solved = table.get(ty);
 	        let defaulted = match fully_solved {
 		        Ty::Int(IntTy::Var(_)) => Ty::Int(IntTy::I32),
 		        Ty::Float(FloatTy::Var(_)) => Ty::Float(FloatTy::F64),
-		        other => other,
+		        other => other.clone(),
 	        };
             (*node_id, defaulted)
         })
@@ -50,7 +50,7 @@ pub fn infer_expr(expr: &ast::Node<Expr>, defs: &DefTable, table: &mut TypeTable
 
 			match op.inner {
 				Binop::Add | Binop::Sub | Binop::Mul | Binop::Div | Binop::Rem => {
-					if let Err(error) = unify((lhs_ty, lhs.span), (rhs_ty, rhs.span), table) {
+					if let Err(error) = unify((&lhs_ty, lhs.span), (&rhs_ty, rhs.span), table) {
 						errors.push(Error::new(error, expr.span));
 					}
 
@@ -64,7 +64,7 @@ pub fn infer_expr(expr: &ast::Node<Expr>, defs: &DefTable, table: &mut TypeTable
 
 			match op.inner {
 				UnaryOp::Not => {
-					if let Err(error) = unify((atom_ty, atom.span), (Ty::Bool, Span::dangling()), table) {
+					if let Err(error) = unify((&atom_ty, atom.span), (&Ty::Bool, Span::dangling()), table) {
 						errors.push(Error::new(error, expr.span));
 					}
 
@@ -80,6 +80,10 @@ pub fn infer_expr(expr: &ast::Node<Expr>, defs: &DefTable, table: &mut TypeTable
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Bool(_), .. }, .. }) => Ty::Bool,
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Int(_), .. }, .. }) => Ty::Int(IntTy::Var(TyId::new())),
 		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Float(_), .. }, .. }) => Ty::Float(FloatTy::Var(TyId::new())),
+		Expr::Literal(Literal { content: Spanned { inner: LiteralContent::Aggregate(parts), .. }, .. }) => {
+			let tys = parts.iter().map(|part| infer_expr(part, defs, table, errors)).collect::<Box<_>>();
+			Ty::Aggregate(tys)
+		},
 		Expr::Binding { pattern, expr: initializer_expr} => {
 			let _ = infer_expr(initializer_expr, defs, table, errors);
 			// don't unify the whole expression since `unify_pattern` will report more granular type errors
@@ -91,17 +95,17 @@ pub fn infer_expr(expr: &ast::Node<Expr>, defs: &DefTable, table: &mut TypeTable
 		Expr::Ident(ident) => {
 			let source_node = defs.get_source_node(expr.id).unwrap_or_else(|| panic!("`{ident}` should be resolved by resolve"));
 			let source_ty = table.node_map.get(&source_node).unwrap_or_else(|| panic!("resolve pointed to invalid {source_node:?} for `{ident}` at {:?}", expr.span));
-			*source_ty
+			source_ty.clone()
 		}
 		e => todo!("{e:?}"),
 	};
 
-	let ty = table.get(ty);
-	table.node_map.insert(expr.id, ty);
+	let ty = table.get(&ty).clone();
+	table.node_map.insert(expr.id, ty.clone());
 	ty
 }
 
-fn unify(lhs: (Ty, Span), rhs: (Ty, Span), table: &mut TypeTable) -> Result<(), ErrorTy> {
+fn unify(lhs: (&Ty, Span), rhs: (&Ty, Span), table: &mut TypeTable) -> Result<(), ErrorTy> {
 	let lhs_ty = table.get(lhs.0);
 	let rhs_ty = table.get(rhs.0);
 
@@ -109,17 +113,17 @@ fn unify(lhs: (Ty, Span), rhs: (Ty, Span), table: &mut TypeTable) -> Result<(), 
 		(Ty::Bool, Ty::Bool) => Ok(()),
 		(Ty::Int(ty1), Ty::Int(ty2)) if ty1 == ty2 => Ok(()),
 		(Ty::Int(ty), Ty::Int(IntTy::Var(id))) | (Ty::Int(IntTy::Var(id)), Ty::Int(ty)) => {
-			table.typevar_map.insert(id, Ty::Int(ty));
+			table.typevar_map.insert(*id, Ty::Int(*ty));
 			Ok(())
 		},
 		(Ty::Var(ty1), Ty::Var(ty2)) if ty1 == ty2 => Ok(()),
 		(Ty::Var(id), ty) | (ty, Ty::Var(id)) => {
-			table.typevar_map.insert(id, ty);
+			table.typevar_map.insert(*id, ty.clone());
 			Ok(())
 		}
 		(ty1, ty2) => Err(ErrorTy::Mismatched {
-			expected_ty: ty1,
-			found_ty: ty2,
+			expected_ty: ty1.clone(),
+			found_ty: ty2.clone(),
 			expected_span: lhs.1,
 			found_span: rhs.1,
 		})
@@ -133,9 +137,9 @@ fn unify_pattern(pattern: &Spanned<Pattern>, with: &Node<Expr>, table: &mut Type
 
 	if let Some((part, part_ty)) = parts.next() {
 		let part_ty = part_ty.map(|ty| get_primitive_ty(ty.inner).unwrap()).unwrap_or_else(|| Ty::Var(TyId::new()));
-		table.node_map.insert(part.id, part_ty);
-		let with_ty = table.get_node_ty(with.id).unwrap();
-		if let Err(error) = unify((part_ty, part.span), (with_ty, with.span), table) {
+		table.node_map.insert(part.id, part_ty.clone());
+		let with_ty = table.get_node_ty(with.id).unwrap().clone();
+		if let Err(error) = unify((&part_ty, part.span), (&with_ty, with.span), table) {
 			errors.push(Error::new(error, pattern.span));
 		}
 		overall_ty = part_ty;
@@ -174,13 +178,13 @@ impl TypeTable {
 		}
 	}
 
-	fn get(&self, ty: Ty) -> Ty {
+	fn get<'t>(&'t self, ty: &'t Ty) -> &'t Ty {
 		match ty {
 			Ty::Int(IntTy::Var(typevar)) |
 			Ty::Float(FloatTy::Var(typevar)) |
 			Ty::Var(typevar) => {
 				if let Some(ty) = self.typevar_map.get(&typevar) {
-					self.get(*ty)
+					self.get(ty)
 				} else {
 					ty
 				}
@@ -189,8 +193,8 @@ impl TypeTable {
 		}
 	}
 
-	pub fn get_node_ty(&self, node: NodeId) -> Option<Ty> {
-		self.node_map.get(&node).map(|ty| self.get(*ty))
+	pub fn get_node_ty(&self, node: NodeId) -> Option<&Ty> {
+		self.node_map.get(&node).map(|ty| self.get(ty))
 	}
 }
 
@@ -217,7 +221,7 @@ impl Error {
 	}
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub enum Ty {
 	Int(IntTy),
 	Float(FloatTy),
@@ -225,6 +229,7 @@ pub enum Ty {
 	Var(TyId),
 	Unit,
 	Bottom,
+	Aggregate(Box<[Ty]>),
 }
 
 impl fmt::Display for Ty {
@@ -235,6 +240,13 @@ impl fmt::Display for Ty {
 			Self::Int(int) => write!(f, "{int}"),
 			Self::Float(float) => write!(f, "{float}"),
 			Self::Bool => write!(f, "bool"),
+			Self::Aggregate(parts) => {
+				write!(f, "[")?;
+				for part in parts {
+					write!(f, "{part}, ")?;
+				}
+				write!(f, "]")
+			}
 			Self::Var(num) => {
 				if num.0 >= 26 { write!(f, "'{{{}}}", num.0) }
 				else {

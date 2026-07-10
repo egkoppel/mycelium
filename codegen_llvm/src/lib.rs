@@ -105,10 +105,10 @@ fn codegen_expr<'ctx>(expr: &ast::Node<Expr>, context: &'ctx Context, bb: BasicB
 					let tuple_ty = context.struct_type(&expr_initializers_ty, false);
 					let tuple_ptr = builder.build_alloca(tuple_ty, "").unwrap();
 
-					for ((idx, initializer), ty) in exprs.into_iter().enumerate().zip(expr_initializers_ty) {
+					for (idx, initializer) in exprs.into_iter().enumerate() {
 						if let Some(initializer) = codegen_expr(initializer, context, bb, type_table, defs, alloca_map) {
 							let gep = builder.build_struct_gep(
-								ty,
+								tuple_ty,
 								tuple_ptr,
 								idx as u32,
 								"",
@@ -156,7 +156,7 @@ fn codegen_pattern_getter<'ctx>(pattern_val: impl BasicValue<'ctx>, pattern_idx:
 	pattern_val.as_basic_value_enum()
 }
 
-fn to_ty(ty: typeck::Ty, ctx: &Context) -> inkwell::types::BasicTypeEnum<'_> {
+fn to_ty<'ctx>(ty: &typeck::Ty, ctx: &'ctx Context) -> inkwell::types::BasicTypeEnum<'ctx> {
 	match ty {
 		typeck::Ty::Int(IntTy::I32 | IntTy::U32) => ctx.i32_type().as_basic_type_enum(),
 		typeck::Ty::Int(IntTy::I64 | IntTy::U64) => ctx.i64_type().as_basic_type_enum(),
@@ -165,7 +165,7 @@ fn to_ty(ty: typeck::Ty, ctx: &Context) -> inkwell::types::BasicTypeEnum<'_> {
 	}
 }
 
-fn to_binop(binop: op::Binop, ty: typeck::Ty) -> InstructionOpcode {
+fn to_binop(binop: op::Binop, ty: &typeck::Ty) -> InstructionOpcode {
 	match (ty, binop) {
 		(typeck::Ty::Int(_), op::Binop::Add) => InstructionOpcode::Add,
 		(typeck::Ty::Int(_), op::Binop::Sub) => InstructionOpcode::Sub,
